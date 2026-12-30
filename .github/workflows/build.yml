@@ -1,0 +1,83 @@
+name: Build & Release QuestCodex Overlay
+
+on:
+  push:
+    branches: [ main ]
+    tags: [ 'v*' ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 8 SDK
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
+
+      - name: Build Self-Contained Single-File Overlay (win-x64)
+        shell: pwsh
+        run: |
+          dotnet publish overlay_app/QuestCodexOverlay.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained true `
+            -p:PublishSingleFile=true `
+            -p:IncludeNativeLibrariesForSelfExtract=true `
+            -p:EnableCompressionInSingleFile=true `
+            -p:DebugType=none `
+            -o build/overlay_standalone
+
+      - name: Build Lightweight Framework-Dependent Overlay (win-x64)
+        shell: pwsh
+        run: |
+          dotnet publish overlay_app/QuestCodexOverlay.csproj `
+            -c Release `
+            -r win-x64 `
+            --self-contained false `
+            -p:PublishSingleFile=true `
+            -p:DebugType=none `
+            -o build/overlay_light
+
+      - name: Package Release Archives
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+
+          # 1. Self-contained Nexus-compliant UE4SS Mod package (no third-party UE4SS DLLs bundled)
+          $st = "build/pkg_standalone/ue4ss/Mods/QuestCodex"
+          New-Item -ItemType Directory -Force -Path "$st/overlay" | Out-Null
+          Copy-Item "ue4ss_mod/QuestCodex/*" $st -Recurse -Force
+          Copy-Item "build/overlay_standalone/QuestCodexOverlay.exe" "$st/overlay/" -Force
+          Copy-Item "data/quests_db.json" "$st/overlay/" -Force
+          Copy-Item "data/quest_ids.lua" "$st/overlay/" -Force
+          Compress-Archive -Path "build/pkg_standalone/*" -DestinationPath "dist/WanderingSword_QuestCodex_Standalone.zip" -Force
+
+          # 2. Lightweight framework-dependent package (~1 MB, requires .NET 8 Desktop Runtime)
+          $lt = "build/pkg_light/ue4ss/Mods/QuestCodex"
+          New-Item -ItemType Directory -Force -Path "$lt/overlay" | Out-Null
+          Copy-Item "ue4ss_mod/QuestCodex/*" $lt -Recurse -Force
+          Copy-Item "build/overlay_light/QuestCodexOverlay.exe" "$lt/overlay/" -Force
+          Copy-Item "data/quests_db.json" "$lt/overlay/" -Force
+          Copy-Item "data/quest_ids.lua" "$lt/overlay/" -Force
+          Compress-Archive -Path "build/pkg_light/*" -DestinationPath "dist/WanderingSword_QuestCodex_Lightweight.zip" -Force
+
+      - name: Upload Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: QuestCodex-Packages
+          path: dist/*.zip
+
+      - name: Publish GitHub Release on Tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/WanderingSword_QuestCodex_Standalone.zip
+            dist/WanderingSword_QuestCodex_Lightweight.zip
